@@ -57,6 +57,7 @@ _BUILTIN_PLUGIN_MODULES: dict[str, str] = {
     "minicpm_gr00t": "phyai.models.minicpm_gr00t.main_minicpm_gr00t",
     "lingbot_v2": "phyai.models.lingbot_v2.main_lingbotv2",
     "dreamzero": "phyai.models.dreamzero.main_dreamzero",
+    "lightnav": "phyai.models.lightnav.main_lightnav",
 }
 
 
