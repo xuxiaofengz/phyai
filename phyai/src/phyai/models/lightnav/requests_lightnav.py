@@ -35,6 +35,7 @@ class LightNavRequest:
     current_frame_index: int
     total_frames: int
     video_fps: float = 4.0
+    window_timestamps: bool = False
 
 
 @dataclass(frozen=True)

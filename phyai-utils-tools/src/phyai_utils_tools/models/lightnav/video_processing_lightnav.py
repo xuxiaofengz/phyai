@@ -31,6 +31,62 @@ class LightNavVideoProcessor(Qwen3VLVideoProcessor):
         return_tensors: str | TensorType | None = None,
         **kwargs,
     ) -> BatchFeature:
+        mask = getattr(self, "_episode_tubelet_mask", None)
+        if mask is not None:
+            return self._preprocess_episode(
+                videos,
+                mask,
+                return_tensors=return_tensors,
+                do_convert_rgb=do_convert_rgb,
+                do_resize=do_resize,
+                size=size,
+                resample=resample,
+                do_rescale=do_rescale,
+                rescale_factor=rescale_factor,
+                do_normalize=do_normalize,
+                image_mean=image_mean,
+                image_std=image_std,
+                patch_size=patch_size,
+                temporal_patch_size=temporal_patch_size,
+                merge_size=merge_size,
+                **kwargs,
+            )
+        return self._preprocess_full(
+            videos,
+            do_convert_rgb=do_convert_rgb,
+            do_resize=do_resize,
+            size=size,
+            resample=resample,
+            do_rescale=do_rescale,
+            rescale_factor=rescale_factor,
+            do_normalize=do_normalize,
+            image_mean=image_mean,
+            image_std=image_std,
+            patch_size=patch_size,
+            temporal_patch_size=temporal_patch_size,
+            merge_size=merge_size,
+            return_tensors=return_tensors,
+            **kwargs,
+        )
+
+    def _preprocess_full(
+        self,
+        videos: list[torch.Tensor],
+        do_convert_rgb: bool = True,
+        do_resize: bool = True,
+        size: SizeDict | None = None,
+        resample: PILImageResampling | int | None = PILImageResampling.BICUBIC,
+        do_rescale: bool = True,
+        rescale_factor: float = 1 / 255.0,
+        do_normalize: bool = True,
+        image_mean: float | list[float] | None = None,
+        image_std: float | list[float] | None = None,
+        patch_size: int | None = None,
+        temporal_patch_size: int | None = None,
+        merge_size: int | None = None,
+        return_tensors: str | TensorType | None = None,
+        **kwargs,
+    ) -> BatchFeature:
         common = {
             "do_convert_rgb": do_convert_rgb,
             "do_resize": do_resize,
@@ -116,6 +172,39 @@ class LightNavVideoProcessor(Qwen3VLVideoProcessor):
             data={
                 "pixel_values_videos": torch.cat(flattened, dim=0),
                 "video_grid_thw": torch.tensor(grids),
+            },
+            tensor_type=return_tensors,
+        )
+
+
+    def _preprocess_episode(self, videos, mask, *, return_tensors=None, **kwargs):
+        """Patchify miss clips while reporting the full per-segment video grid."""
+        temporal = int(kwargs["temporal_patch_size"])
+        patch = int(kwargs["patch_size"])
+        merge = int(kwargs["merge_size"])
+        prepare = self._episode_prepare_frames
+        height, width = self._episode_target_size
+        if height % (patch * merge) or width % (patch * merge):
+            raise ValueError("LightNav episode frame size must be divisible by patch*merge.")
+        grid_h, grid_w = height // patch, width // patch
+        clips = []
+        grid = []
+        for video, hits in zip(videos, mask, strict=True):
+            if len(hits) != (len(video) + temporal - 1) // temporal:
+                raise ValueError("Tubelet mask does not match segment length.")
+            grid.append([len(hits), grid_h, grid_w])
+            for index, hit in enumerate(hits):
+                if not hit:
+                    clips.append(prepare(video[index * temporal : (index + 1) * temporal]))
+        if clips:
+            output = self._preprocess_full(clips, return_tensors=return_tensors, **kwargs)
+            pixels = output["pixel_values_videos"]
+        else:
+            pixels = torch.empty(0, 3 * temporal * patch * patch, dtype=torch.float32)
+        return BatchFeature(
+            data={
+                "pixel_values_videos": pixels,
+                "video_grid_thw": torch.tensor(grid, dtype=torch.long),
             },
             tensor_type=return_tensors,
         )

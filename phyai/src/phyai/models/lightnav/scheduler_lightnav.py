@@ -34,7 +34,7 @@ class LightNavScheduler(Scheduler):
         model: LightNavModel,
         *,
         checkpoint_dir: str | Path,
-        max_new_tokens: int = 8,
+        max_new_tokens: int = 5,
         max_cache_tokens: int = 8192,
         device: torch.device | str | None = None,
         use_cuda_graph: bool = False,
@@ -76,6 +76,19 @@ class LightNavScheduler(Scheduler):
                 post_vit_pool_factors=processed.post_vit_pool_factors,
             )
         )
+        result = self.language_runner.generate(
+            LightNavLanguageForwardBatch(
+                input_ids=processed.input_ids,
+                attention_mask=processed.attention_mask,
+                video_grid_thw=processed.video_grid_thw,
+                vision_output=vision_output,
+            )
+        )
+        return self.action_decoder.decode(result.text)
+
+    @torch.no_grad()
+    def step_episode(self, processed) -> LightNavDecodedAction:
+        vision_output = self.vision_runner.forward_episode(processed)
         result = self.language_runner.generate(
             LightNavLanguageForwardBatch(
                 input_ids=processed.input_ids,

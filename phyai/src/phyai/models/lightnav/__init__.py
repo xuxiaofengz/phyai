@@ -10,6 +10,7 @@ from phyai.models.lightnav.configuration_lightnav import (
     LightNavConfig,
     LightNavSlowFastTierConfig,
 )
+from phyai.models.lightnav.episode_lightnav import LightNavFrameRequest
 from phyai.models.lightnav.main_lightnav import LightNavArgs, LightNavEntry
 from phyai.models.lightnav.model_runner_lightnav import (
     LightNavDecodeResult,
@@ -50,6 +51,7 @@ __all__ = [
     "LightNavDecodeResult",
     "LightNavDecodedAction",
     "LightNavEntry",
+    "LightNavFrameRequest",
     "LightNavLanguageForwardBatch",
     "LightNavLanguageModel",
     "LightNavLanguageRunner",

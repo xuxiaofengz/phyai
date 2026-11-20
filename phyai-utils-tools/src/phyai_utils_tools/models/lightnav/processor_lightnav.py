@@ -68,6 +68,13 @@ _LIGHTNAV_PROMPT = (
 )
 
 
+def _segment_offsets(segments, temporal_patch_size):
+    start = 0
+    for segment in segments:
+        yield start, segment
+        start += (len(segment.frame_indices) + temporal_patch_size - 1) // temporal_patch_size
+
+
 @dataclass(frozen=True)
 class LightNavVideoMetadata:
     """Absolute frame metadata retained for timestamp-aware video processing."""
@@ -93,6 +100,8 @@ class LightNavProcessedInputs:
     video_metadata: tuple[LightNavVideoMetadata, ...]
     prompt: str
     max_seq_len: int
+    episode_plan: Any = None
+    miss_video_grid_thw: torch.Tensor | None = None
 
 
 @dataclass
@@ -119,10 +128,49 @@ class LightNavPrepareStep(ProcessorStep):
         self._validate_request(request)
         videos: list[torch.Tensor] = []
         metadata: list[LightNavVideoMetadata] = []
+        episode_cache = transition.get("episode_cache")
+        episode_plan = None
+        tubelet_mask = None
+        if episode_cache is not None:
+            if self.pool_stage != "post_vit":
+                raise ValueError("Tubelet cache requires post_vit pooling.")
+            patch = int(self.processor.video_processor.patch_size)
+            height, width = self.target_size
+            grid_h, grid_w = height // patch, width // patch
+            keys = tuple(
+                (
+                    int(indices[min(t, len(indices) - 1)]),
+                    int(indices[min(t + 1, len(indices) - 1)]),
+                    grid_h,
+                    grid_w,
+                )
+                for segment in request.video_segments
+                for indices in [segment.frame_indices.tolist()]
+                for t in range(0, len(indices), self.temporal_patch_size)
+            )
+            episode_plan = episode_cache.plan(keys)
+            miss_keys = set(episode_plan.misses)
+            tubelet_mask = [
+                [
+                    key not in miss_keys
+                    for key in keys[
+                        start : start
+                        + (len(segment.frame_indices) + self.temporal_patch_size - 1)
+                        // self.temporal_patch_size
+                    ]
+                ]
+                for start, segment in _segment_offsets(
+                    request.video_segments, self.temporal_patch_size
+                )
+            ]
 
         for segment in request.video_segments:
             frame_indices = segment.frame_indices.to(dtype=torch.int64, device="cpu")
-            videos.append(self._prepare_frames(segment.frames))
+            videos.append(
+                segment.frames
+                if episode_plan is not None
+                else self._prepare_frames(segment.frames)
+            )
             metadata.append(
                 LightNavVideoMetadata(
                     frame_indices=frame_indices,
@@ -140,16 +188,31 @@ class LightNavPrepareStep(ProcessorStep):
             tokenize=False,
             add_generation_prompt=True,
         )
-        processed = self.processor(
-            text=prompt,
-            videos=videos,
-            video_metadata=[
-                self._to_transformers_metadata(item, request.current_frame_index)
-                for item in metadata
-            ],
-            return_tensors="pt",
-            return_metadata=True,
-        )
+        video_processor = self.processor.video_processor
+        window_reference = max((len(item.frame_indices) - 1 for item in metadata), default=0)
+        if episode_plan is not None:
+            video_processor._episode_tubelet_mask = tubelet_mask
+            video_processor._episode_prepare_frames = self._prepare_frames
+            video_processor._episode_target_size = self.target_size
+        try:
+            processed = self.processor(
+                text=prompt,
+                videos=videos,
+                video_metadata=[
+                    self._to_transformers_metadata(
+                        item, request.current_frame_index, request.window_timestamps,
+                        window_reference,
+                    )
+                    for item in metadata
+                ],
+                return_tensors="pt",
+                return_metadata=True,
+            )
+        finally:
+            if episode_plan is not None:
+                video_processor._episode_tubelet_mask = None
+                video_processor._episode_prepare_frames = None
+                video_processor._episode_target_size = None
         input_ids = self._ensure_batch(processed["input_ids"], "input_ids")
         attention_mask = processed.get("attention_mask")
         if attention_mask is None:
@@ -164,6 +227,12 @@ class LightNavPrepareStep(ProcessorStep):
         if original_grid.ndim == 3 and original_grid.shape[0] == 1:
             original_grid = original_grid.squeeze(0)
         original_grid = original_grid.to(dtype=torch.int64, device="cpu")
+        miss_grid = (
+            torch.tensor(
+                [[1, key[2], key[3]] for key in episode_plan.misses], dtype=torch.int64
+            ).reshape(-1, 3)
+            if episode_plan is not None else None
+        )
         if original_grid.ndim != 2 or original_grid.shape[1] != 3:
             raise ValueError(
                 "Qwen3-VL processor must return video_grid_thw with shape "
@@ -218,6 +287,8 @@ class LightNavPrepareStep(ProcessorStep):
                 video_metadata=tuple(metadata),
                 prompt=prompt,
                 max_seq_len=self.max_seq_len,
+                episode_plan=episode_plan,
+                miss_video_grid_thw=miss_grid,
             ),
         }
 
@@ -346,11 +417,17 @@ class LightNavPrepareStep(ProcessorStep):
         self,
         metadata: LightNavVideoMetadata,
         current_frame_index: int,
+        window_timestamps: bool = False,
+        window_reference: int = 0,
     ) -> Any:
         from transformers.video_utils import VideoMetadata
 
         indices = metadata.frame_indices.tolist()
-        if self.timestamp_relative:
+        if window_timestamps:
+            indices = list(range(len(indices)))
+            if self.timestamp_relative:
+                indices = [window_reference - index for index in indices]
+        elif self.timestamp_relative:
             indices = [current_frame_index - index for index in indices]
         return VideoMetadata(
             total_num_frames=metadata.total_frames,
@@ -616,6 +693,11 @@ class LightNavProcessor(BaseModelProcessor):
         video_processor.temporal_patch_size = self.temporal_patch_size
         video_processor.merge_size = self.spatial_merge_size
 
+    def preprocess_episode(self, request: Any, cache: Any) -> LightNavProcessedInputs:
+        if self.pool_stage != "post_vit":
+            raise ValueError("Episode cache requires post_vit pooling.")
+        return self.preprocessor.steps[0]({"request": request, "episode_cache": cache})["processed"]
+
     def build_preprocessor(self) -> ProcessorPipeline:
         return ProcessorPipeline(
             name="lightnav_preprocessor",
@@ -655,13 +737,15 @@ class LightNavProcessor(BaseModelProcessor):
         checkpoint: str | Path,
         *,
         processor: Any = None,
+        task: str = "vlnce",
+        windowed: bool = False,
         **overrides: Any,
     ) -> "LightNavProcessor":
         """Load the LightNav checkpoint processor and eval configuration."""
         root = Path(checkpoint)
         eval_config = json.loads((root / "eval_config.json").read_text(encoding="utf-8"))
         common = dict(eval_config.get("common", {}))
-        task_config = eval_config.get("tasks", {}).get("vlnce", {})
+        task_config = eval_config.get("tasks", {}).get(task, {})
         processor_config = json.loads(
             (root / "processor_config.json").read_text(encoding="utf-8")
         )
@@ -690,6 +774,11 @@ class LightNavProcessor(BaseModelProcessor):
             "tier_pool_spatial": tier_pool_spatial,
             "tier_pool_modes": tier_pool_modes,
         }
+        if windowed and not tiers:
+            options["tier_pool_spatial"] = {
+                "fast": options["pool_spatial"],
+                "current": 1,
+            }
         options.update(overrides)
         return cls(processor=processor, **options)
 

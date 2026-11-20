@@ -90,6 +90,22 @@ class LightNavVisionRunner(ModelRunner):
             post_vit_pool_factors=batch.post_vit_pool_factors.to(self.device),
         )
 
+    @torch.no_grad()
+    def forward_episode(self, processed) -> LightNavVisionOutput:
+        plan = processed.episode_plan
+        miss_output = None
+        if plan.misses:
+            miss_output = self.model.forward_unpooled(
+                processed.pixel_values_videos.to(self.device, self.params_dtype),
+                processed.miss_video_grid_thw.to(self.device),
+            )
+        unpooled = plan.assemble(miss_output, self.model.spatial_merge_size)
+        return self.model.pool_output(
+            unpooled,
+            processed.original_video_grid_thw.to(self.device),
+            processed.post_vit_pool_factors.to(self.device),
+        )
+
     def reset(self) -> None:
         return None
 

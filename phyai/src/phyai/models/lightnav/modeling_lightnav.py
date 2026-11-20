@@ -160,14 +160,10 @@ class LightNavVisionModel(nn.Module):
         original_video_grid_thw: torch.Tensor,
         post_vit_pool_factors: torch.Tensor,
     ) -> LightNavVisionOutput:
-        token = _vision_attention_state.set(_LightNavVisionAttentionState())
-        try:
-            merged, deepstack = self.visual(pixel_values_videos, original_video_grid_thw)
-        finally:
-            _vision_attention_state.reset(token)
+        output = self.forward_unpooled(pixel_values_videos, original_video_grid_thw)
         merged, deepstack = _pool_video_embeddings(
-            merged,
-            deepstack,
+            output.video_embeds,
+            output.deepstack_visual_embeds,
             original_video_grid_thw,
             post_vit_pool_factors,
             self.spatial_merge_size,
@@ -176,6 +172,31 @@ class LightNavVisionModel(nn.Module):
             video_embeds=merged,
             deepstack_visual_embeds=deepstack,
         )
+
+    def forward_unpooled(
+        self, pixel_values_videos: torch.Tensor, grid_thw: torch.Tensor
+    ) -> LightNavVisionOutput:
+        token = _vision_attention_state.set(_LightNavVisionAttentionState())
+        try:
+            merged, deepstack = self.visual(pixel_values_videos, grid_thw)
+        finally:
+            _vision_attention_state.reset(token)
+        return LightNavVisionOutput(merged, deepstack)
+
+    def pool_output(
+        self,
+        output: LightNavVisionOutput,
+        grid_thw: torch.Tensor,
+        factors: torch.Tensor,
+    ) -> LightNavVisionOutput:
+        merged, deepstack = _pool_video_embeddings(
+            output.video_embeds,
+            output.deepstack_visual_embeds,
+            grid_thw,
+            factors,
+            self.spatial_merge_size,
+        )
+        return LightNavVisionOutput(merged, deepstack)
 
 
 class LightNavLanguageBlock(TransformerBlock):
