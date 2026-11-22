@@ -27,6 +27,8 @@ from phyai.models.lightnav.modeling_lightnav import (
 )
 from phyai.models.lightnav.requests_lightnav import (
     LightNavOutput,
+    LightNavPoint,
+    LightNavPointing,
     LightNavRequest,
     LightNavTask,
     LightNavVideoSegment,
@@ -57,6 +59,8 @@ __all__ = [
     "LightNavLanguageRunner",
     "LightNavModel",
     "LightNavOutput",
+    "LightNavPoint",
+    "LightNavPointing",
     "LightNavRequest",
     "LightNavRVQDecoder",
     "LightNavScheduler",

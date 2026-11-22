@@ -12,6 +12,23 @@ LightNavTask = Literal["vlnce", "trackvla"]
 
 
 @dataclass(frozen=True)
+class LightNavPoint:
+    """Decoded one-point grounding result in normalized frame coordinates."""
+
+    point_id: int | None
+    state: str
+    normalized_xy: tuple[float, float] | None
+
+
+@dataclass(frozen=True)
+class LightNavPointing:
+    """Decoded affordance (apos) and object (opos) points."""
+
+    apos: LightNavPoint
+    opos: LightNavPoint
+
+
+@dataclass(frozen=True)
 class LightNavVideoSegment:
     """One client-selected, chronological LightNav video segment.
 
@@ -46,10 +63,13 @@ class LightNavOutput:
     stop: bool
     action_codes: tuple[int, ...]
     raw_text: str
+    pointing: LightNavPointing
 
 
 __all__ = [
     "LightNavOutput",
+    "LightNavPoint",
+    "LightNavPointing",
     "LightNavRequest",
     "LightNavTask",
     "LightNavVideoSegment",

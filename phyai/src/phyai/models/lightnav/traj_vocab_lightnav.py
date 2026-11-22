@@ -11,17 +11,37 @@ from typing import Any
 import numpy as np
 import torch
 
+from phyai.models.lightnav.requests_lightnav import LightNavPoint, LightNavPointing
+
+
+POINT_GRID_W = 48
+POINT_GRID_H = 27
+POINT_CELLS = POINT_GRID_W * POINT_GRID_H
+APOS_ROTL_ID = 1 + POINT_CELLS
+APOS_ROTR_ID = 2 + POINT_CELLS
+APOS_STOP_ID = 3 + POINT_CELLS
+APOS_VOCAB_SIZE = 4 + POINT_CELLS
+OPOS_VOCAB_SIZE = 1 + POINT_CELLS
+# Maximum generated tokens: two optional pointing tokens plus three RVQ actions.
+MAX_GENERATED_TOKEN_COUNT = 5
 
 _ACTION_TOKEN_PATTERN = re.compile(r"<act_l(\d+)_(\d+)>")
+_OUTPUT_TOKEN_PATTERN = re.compile(
+    r"<apos_(?P<apos>\d+)>|"
+    r"<opos_(?P<opos>\d+)>|"
+    r"<act_l(?P<level>\d+)_(?P<code>\d+)>"
+)
 
 
 @dataclass(frozen=True)
 class LightNavDecodedAction:
-    """Decoded LightNav action chunk and its source RVQ codes."""
+    """Decoded LightNav grounding and action result for one request."""
 
     waypoints: torch.Tensor
     action_codes: tuple[int, ...]
     stop: bool
+    raw_text: str
+    pointing: LightNavPointing
 
 
 class LightNavRVQDecoder:
@@ -131,14 +151,141 @@ class LightNavRVQDecoder:
                 )
         return codes
 
-    def decode(self, text: str) -> LightNavDecodedAction:
-        """Decode generated action tokens into ``(horizon, 3)`` waypoints."""
-        codes = self.parse_action_codes(text)
+    def _decode_point(self, channel: str, point_id: int) -> LightNavPoint:
+        if channel == "apos":
+            if not 0 <= point_id < APOS_VOCAB_SIZE:
+                raise ValueError(
+                    f"LightNav apos id {point_id} is outside [0, {APOS_VOCAB_SIZE})."
+                )
+            if point_id == 0:
+                return LightNavPoint(point_id, "none", None)
+            if point_id == APOS_ROTL_ID:
+                return LightNavPoint(point_id, "rot_left", None)
+            if point_id == APOS_ROTR_ID:
+                return LightNavPoint(point_id, "rot_right", None)
+            if point_id == APOS_STOP_ID:
+                return LightNavPoint(point_id, "stop", None)
+        elif channel == "opos":
+            if not 0 <= point_id < OPOS_VOCAB_SIZE:
+                raise ValueError(
+                    f"LightNav opos id {point_id} is outside [0, {OPOS_VOCAB_SIZE})."
+                )
+            if point_id == 0:
+                return LightNavPoint(point_id, "not_visible", None)
+        else:
+            raise ValueError(f"unknown LightNav pointing channel {channel!r}")
+
+        cell = point_id - 1
+        col, row = cell % POINT_GRID_W, cell // POINT_GRID_W
+        return LightNavPoint(
+            point_id=point_id,
+            state="point",
+            normalized_xy=(
+                (col + 0.5) / POINT_GRID_W,
+                (row + 0.5) / POINT_GRID_H,
+            ),
+        )
+
+    def _parse_output(
+        self, text: str
+    ) -> tuple[LightNavPointing, tuple[int, ...]]:
+        """Parse optional pointing tokens followed by the required RVQ action tokens.
+
+        LightNav pointing labels are optional per channel. The valid prefixes are
+        therefore ``()``, ``(apos,)``, ``(opos,)``, and ``(apos, opos)``. The
+        three RVQ action tokens remain mandatory and must follow in level order.
+        ``<|im_end|>`` and other non-protocol text are ignored.
+        """
+        if len(self.levels) != 3:
+            raise ValueError(
+                "This LightNav deployment expects exactly three RVQ action levels."
+            )
+
+        matches = list(_OUTPUT_TOKEN_PATTERN.finditer(text))
+        pointing_matches = []
+        action_matches = []
+        saw_action = False
+        for match in matches:
+            if match.group("level") is not None:
+                saw_action = True
+                action_matches.append(match)
+                continue
+            if saw_action:
+                raise ValueError(
+                    "LightNav pointing tokens must precede the RVQ action tokens, "
+                    f"got {match.group(0)!r} in {text!r}."
+                )
+            pointing_matches.append(match)
+
+        channels = []
+        for match in pointing_matches:
+            channel = "apos" if match.group("apos") is not None else "opos"
+            if channel in channels:
+                raise ValueError(
+                    f"LightNav output contains duplicate {channel} pointing tokens."
+                )
+            channels.append(channel)
+        if channels not in ([], ["apos"], ["opos"], ["apos", "opos"]):
+            raise ValueError(
+                "LightNav pointing tokens must use one of the prefixes (), "
+                "(apos), (opos), or (apos, opos)."
+            )
+
+        expected_levels = (0, 1, 2)
+        if len(action_matches) != len(expected_levels):
+            raise ValueError(
+                "LightNav output must contain exactly one action token for every "
+                f"level {expected_levels}, got {len(action_matches)} from {text!r}."
+            )
+        codes: list[int] = []
+        for expected_level, match in zip(expected_levels, action_matches):
+            level = int(match.group("level"))
+            value = int(match.group("code"))
+            if level != expected_level:
+                raise ValueError(
+                    f"LightNav output action token {expected_level} must be act_l"
+                    f"{expected_level}, got {match.group(0)!r}."
+                )
+            size = self.levels[expected_level]
+            if not 0 <= value < size:
+                raise ValueError(
+                    f"LightNav RVQ code {value} at level {expected_level} is outside [0, {size})."
+                )
+            codes.append(value)
+
+        pointing_by_channel = {
+            "apos": LightNavPoint(None, "none", None),
+            "opos": LightNavPoint(None, "none", None),
+        }
+        for match in pointing_matches:
+            channel = "apos" if match.group("apos") is not None else "opos"
+            pointing_by_channel[channel] = self._decode_point(
+                channel,
+                int(match.group(channel)),
+            )
+        pointing = LightNavPointing(
+            apos=pointing_by_channel["apos"],
+            opos=pointing_by_channel["opos"],
+        )
+        return pointing, tuple(codes)
+
+    def decode(
+        self, text: str, token_ids: torch.Tensor | None = None
+    ) -> LightNavDecodedAction:
+        """Decode optional pointing plus the required three RVQ action tokens."""
+        if token_ids is not None and token_ids.ndim != 2:
+            raise ValueError(
+                "LightNav generation token ids must have shape [batch, tokens], got "
+                f"{tuple(token_ids.shape)}."
+            )
+        pointing, codes = self._parse_output(text)
         if self.stop_level_zero is not None and codes[0] == self.stop_level_zero:
             return LightNavDecodedAction(
                 waypoints=torch.zeros((self.horizon, 3), dtype=torch.float32),
                 action_codes=codes,
                 stop=True,
+                raw_text=text,
+                pointing=pointing,
             )
         reconstruction = np.zeros(self.horizon * 3, dtype=np.float32)
         for level, code in enumerate(codes):
@@ -152,6 +299,8 @@ class LightNavRVQDecoder:
             waypoints=torch.from_numpy(np.ascontiguousarray(waypoints)),
             action_codes=codes,
             stop=False,
+            raw_text=text,
+            pointing=pointing,
         )
 
 
@@ -174,4 +323,10 @@ def _compose_se2(deltas: np.ndarray) -> np.ndarray:
     return output.astype(np.float32)
 
 
-__all__ = ["LightNavDecodedAction", "LightNavRVQDecoder"]
+__all__ = [
+    "LightNavDecodedAction",
+    "LightNavRVQDecoder",
+    "POINT_GRID_W",
+    "POINT_GRID_H",
+    "POINT_CELLS",
+]

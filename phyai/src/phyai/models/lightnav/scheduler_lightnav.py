@@ -46,8 +46,16 @@ class LightNavScheduler(Scheduler):
 
         tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir, padding_side="left")
         self.action_decoder = LightNavRVQDecoder.from_checkpoint(checkpoint_dir)
-        min_new_tokens = len(self.action_decoder.levels) + 2
-        self.max_new_tokens = max(int(max_new_tokens), min_new_tokens)
+        if len(self.action_decoder.levels) != 3:
+            raise ValueError(
+                "This LightNav deployment expects exactly three RVQ action levels."
+            )
+        if int(max_new_tokens) != 5:
+            raise ValueError(
+                "This LightNav deployment requires max_new_tokens=5 "
+                "for up to two optional pointing tokens and three RVQ action tokens."
+            )
+        self.max_new_tokens = 5
         self.vision_runner = LightNavVisionRunner(
             model.vision_model,
             device=self.device,
@@ -84,7 +92,7 @@ class LightNavScheduler(Scheduler):
                 vision_output=vision_output,
             )
         )
-        return self.action_decoder.decode(result.text)
+        return self.action_decoder.decode(result.text, token_ids=result.token_ids)
 
     @torch.no_grad()
     def step_episode(self, processed) -> LightNavDecodedAction:
@@ -97,7 +105,7 @@ class LightNavScheduler(Scheduler):
                 vision_output=vision_output,
             )
         )
-        return self.action_decoder.decode(result.text)
+        return self.action_decoder.decode(result.text, token_ids=result.token_ids)
 
     def close(self) -> None:
         self.language_runner.close()

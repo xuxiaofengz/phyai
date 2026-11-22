@@ -21,6 +21,8 @@ from phyai.models.qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLForConditionalGeneration,
     Qwen3VLModel,
     apply_rotary_pos_emb_vision,
+    get_vision_cu_seqlens,
+    get_vision_position_ids,
 )
 
 
@@ -114,6 +116,165 @@ def _check_vision_projections(*projections: ReplicatedLinear) -> None:
 
 def _vision_linear(projection: ReplicatedLinear, x: torch.Tensor) -> torch.Tensor:
     return F.linear(x, projection.weight, projection.bias)
+
+
+def get_lightnav_bilinear_indices_and_weights(
+    grid_thw: torch.Tensor, num_grid_per_side: int, spatial_merge_size: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build LightNav position interpolation data on the input device."""
+    side = num_grid_per_side
+    merge = spatial_merge_size
+    device = grid_thw.device
+    idx_parts: list[list[torch.Tensor]] = [[] for _ in range(4)]
+    weight_parts: list[list[torch.Tensor]] = [[] for _ in range(4)]
+    for t, h, w in grid_thw.tolist():
+        t, h, w = int(t), int(h), int(w)
+        h_grid = torch.linspace(
+            0, side - 1, h, dtype=torch.float32, device=device
+        )
+        w_grid = torch.linspace(
+            0, side - 1, w, dtype=torch.float32, device=device
+        )
+        h_floor = h_grid.to(torch.long)
+        w_floor = w_grid.to(torch.long)
+        h_ceil = torch.clamp(h_floor + 1, max=side - 1)
+        w_ceil = torch.clamp(w_floor + 1, max=side - 1)
+        dh = h_grid - h_floor
+        dw = w_grid - w_floor
+        dh_grid, dw_grid = torch.meshgrid(dh, dw, indexing="ij")
+        w11 = dh_grid * dw_grid
+        w10 = dh_grid - w11
+        w01 = dw_grid - w11
+        w00 = 1 - dh_grid - w01
+
+        h_floor_offset = h_floor * side
+        h_ceil_offset = h_ceil * side
+        corner_indices = [
+            (h_floor_offset[:, None] + w_floor[None, :]).flatten(),
+            (h_floor_offset[:, None] + w_ceil[None, :]).flatten(),
+            (h_ceil_offset[:, None] + w_floor[None, :]).flatten(),
+            (h_ceil_offset[:, None] + w_ceil[None, :]).flatten(),
+        ]
+        corner_weights = [
+            w00.flatten(),
+            w01.flatten(),
+            w10.flatten(),
+            w11.flatten(),
+        ]
+        h_idx = torch.arange(h, device=device).view(h // merge, merge)
+        w_idx = torch.arange(w, device=device).view(w // merge, merge)
+        reorder = (
+            (h_idx[:, :, None, None] * w + w_idx[None, None, :, :])
+            .transpose(1, 2)
+            .flatten()
+            .repeat(t)
+        )
+        for index in range(4):
+            idx_parts[index].append(corner_indices[index][reorder])
+            weight_parts[index].append(corner_weights[index][reorder])
+
+    return (
+        torch.stack([torch.cat(parts) for parts in idx_parts]),
+        torch.stack([torch.cat(parts) for parts in weight_parts]),
+    )
+
+
+class LightNavVisionPatchEmbed(nn.Module):
+    """LightNav patchifier using the official unfold-plus-linear path."""
+
+    def __init__(self, patch_embed: nn.Module) -> None:
+        super().__init__()
+        self.patch_size = patch_embed.patch_size
+        self.temporal_patch_size = patch_embed.temporal_patch_size
+        self.in_channels = patch_embed.in_channels
+        self.embed_dim = patch_embed.embed_dim
+        self.proj = patch_embed.proj
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        target_dtype = self.proj.weight.dtype
+        hidden_states = hidden_states.view(
+            -1,
+            self.in_channels,
+            self.temporal_patch_size,
+            self.patch_size,
+            self.patch_size,
+        ).to(dtype=target_dtype)
+        kernel_t, kernel_h, kernel_w = self.proj.kernel_size
+        stride_t, stride_h, stride_w = self.proj.stride
+        patches = hidden_states.unfold(2, kernel_t, stride_t)
+        patches = patches.unfold(3, kernel_h, stride_h)
+        patches = patches.unfold(4, kernel_w, stride_w)
+        patches = patches.permute(
+            0, 2, 3, 4, 1, 5, 6, 7
+        ).reshape(-1, self.in_channels * kernel_t * kernel_h * kernel_w)
+        return F.linear(
+            patches,
+            self.proj.weight.reshape(self.embed_dim, -1),
+            self.proj.bias,
+        )
+
+
+class LightNavVisionBackbone(nn.Module):
+    """LightNav-only visual tower with aligned numerical execution paths."""
+
+    def __init__(self, visual: nn.Module) -> None:
+        super().__init__()
+        self.config = visual.config
+        self.prefix = visual.prefix
+        self.spatial_merge_size = visual.spatial_merge_size
+        self.spatial_merge_unit = visual.spatial_merge_unit
+        self.num_grid_per_side = visual.num_grid_per_side
+        self.deepstack_visual_indexes = visual.deepstack_visual_indexes
+        self.patch_embed = LightNavVisionPatchEmbed(visual.patch_embed)
+        self.pos_embed_weight = visual.pos_embed_weight
+        self.rotary_pos_emb = visual.rotary_pos_emb
+        self.blocks = visual.blocks
+        self.merger = visual.merger
+        self.deepstack_merger_list = visual.deepstack_merger_list
+
+    @property
+    def dtype(self) -> torch.dtype:
+        return self.pos_embed_weight.dtype
+
+    def forward(
+        self, hidden_states: torch.Tensor, grid_thw: torch.Tensor
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        bilinear_indices, bilinear_weights = (
+            get_lightnav_bilinear_indices_and_weights(
+                grid_thw, self.num_grid_per_side, self.spatial_merge_size
+            )
+        )
+        position_ids = get_vision_position_ids(grid_thw, self.spatial_merge_size)
+        cu_seqlens = get_vision_cu_seqlens(grid_thw)
+
+        hidden_states = self.patch_embed(hidden_states)
+        corners = self.pos_embed_weight[bilinear_indices] * bilinear_weights[
+            :, :, None
+        ].to(self.pos_embed_weight.dtype)
+        pos_embeds = corners.sum(dim=0)
+        hidden_states = hidden_states + pos_embeds
+
+        rotary_pos_emb = self.rotary_pos_emb(position_ids)
+        seq_len = hidden_states.shape[0]
+        rotary_pos_emb = rotary_pos_emb.reshape(seq_len, -1)
+        emb = torch.cat((rotary_pos_emb, rotary_pos_emb), dim=-1)
+        position_embeddings = (emb.cos(), emb.sin())
+
+        deepstack_feature_lists: list[torch.Tensor] = []
+        for layer_num, block in enumerate(self.blocks):
+            hidden_states = block(
+                hidden_states,
+                cu_seqlens=cu_seqlens,
+                position_embeddings=position_embeddings,
+            )
+            if layer_num in self.deepstack_visual_indexes:
+                index = self.deepstack_visual_indexes.index(layer_num)
+                deepstack_feature_lists.append(
+                    self.deepstack_merger_list[index](hidden_states)
+                )
+
+        merged_hidden_states = self.merger(hidden_states)
+        return merged_hidden_states, deepstack_feature_lists
 
 
 class LightNavVisionMLP(nn.Module):
@@ -588,6 +749,7 @@ class LightNavModel(Qwen3VLForConditionalGeneration):
             vision_attn_backend=vision_attn_backend,
             prefix="",
         )
+        self.model.visual = LightNavVisionBackbone(self.model.visual)
         for block in self.model.visual.blocks:
             block.attn = LightNavVisionAttention(block.attn)
             block.mlp = LightNavVisionMLP(block.mlp)
