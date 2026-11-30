@@ -13,7 +13,11 @@ import torch.nn.functional as F
 import phyai.parallel as P
 from phyai.layers.attention.enums import AttnLayout, AttnMode
 from phyai.layers.attention.nocache.base import AttnCtx
-from phyai.layers.linear.layers import ColumnParallelLinear, ReplicatedLinear, RowParallelLinear
+from phyai.layers.linear.layers import (
+    ColumnParallelLinear,
+    ReplicatedLinear,
+    RowParallelLinear,
+)
 from phyai.layers.rotary_embedding import InterleavedMRotaryEmbedding
 from phyai.layers.transformer_block import TransformerBlock
 from phyai.models.lightnav.configuration_lightnav import LightNavConfig
@@ -129,12 +133,8 @@ def get_lightnav_bilinear_indices_and_weights(
     weight_parts: list[list[torch.Tensor]] = [[] for _ in range(4)]
     for t, h, w in grid_thw.tolist():
         t, h, w = int(t), int(h), int(w)
-        h_grid = torch.linspace(
-            0, side - 1, h, dtype=torch.float32, device=device
-        )
-        w_grid = torch.linspace(
-            0, side - 1, w, dtype=torch.float32, device=device
-        )
+        h_grid = torch.linspace(0, side - 1, h, dtype=torch.float32, device=device)
+        w_grid = torch.linspace(0, side - 1, w, dtype=torch.float32, device=device)
         h_floor = h_grid.to(torch.long)
         w_floor = w_grid.to(torch.long)
         h_ceil = torch.clamp(h_floor + 1, max=side - 1)
@@ -204,9 +204,9 @@ class LightNavVisionPatchEmbed(nn.Module):
         patches = hidden_states.unfold(2, kernel_t, stride_t)
         patches = patches.unfold(3, kernel_h, stride_h)
         patches = patches.unfold(4, kernel_w, stride_w)
-        patches = patches.permute(
-            0, 2, 3, 4, 1, 5, 6, 7
-        ).reshape(-1, self.in_channels * kernel_t * kernel_h * kernel_w)
+        patches = patches.permute(0, 2, 3, 4, 1, 5, 6, 7).reshape(
+            -1, self.in_channels * kernel_t * kernel_h * kernel_w
+        )
         return F.linear(
             patches,
             self.proj.weight.reshape(self.embed_dim, -1),
@@ -239,10 +239,8 @@ class LightNavVisionBackbone(nn.Module):
     def forward(
         self, hidden_states: torch.Tensor, grid_thw: torch.Tensor
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-        bilinear_indices, bilinear_weights = (
-            get_lightnav_bilinear_indices_and_weights(
-                grid_thw, self.num_grid_per_side, self.spatial_merge_size
-            )
+        bilinear_indices, bilinear_weights = get_lightnav_bilinear_indices_and_weights(
+            grid_thw, self.num_grid_per_side, self.spatial_merge_size
         )
         position_ids = get_vision_position_ids(grid_thw, self.spatial_merge_size)
         cu_seqlens = get_vision_cu_seqlens(grid_thw)
@@ -409,7 +407,9 @@ class LightNavLanguageBlock(TransformerBlock):
         prefill = attn_ctx.mode == AttnMode.PREFILL
         residual = x
         h = self.input_norm(x)
-        fused, _ = self._prefill_column(self.qkv_proj, h) if prefill else self.qkv_proj(h)
+        fused, _ = (
+            self._prefill_column(self.qkv_proj, h) if prefill else self.qkv_proj(h)
+        )
         q_dim = self.q_heads_local * self.head_dim
         kv_dim = self.kv_heads_local * self.head_dim
         q, k, v = fused.split([q_dim, kv_dim, kv_dim], dim=-1)
@@ -422,7 +422,11 @@ class LightNavLanguageBlock(TransformerBlock):
         attn_flat = attn_out.reshape(
             *attn_out.shape[:-2], self.q_heads_local * self.head_dim
         )
-        out, _ = self._prefill_row(self.o_proj, attn_flat) if prefill else self.o_proj(attn_flat)
+        out, _ = (
+            self._prefill_row(self.o_proj, attn_flat)
+            if prefill
+            else self.o_proj(attn_flat)
+        )
         # The fused norm updates residual (x) in place after attention has read it.
         m, residual = self.pre_ff_norm(out, residual)
         m = self._prefill_mlp(m) if prefill else self.mlp(m)
@@ -430,17 +434,25 @@ class LightNavLanguageBlock(TransformerBlock):
         return residual + m
 
     @staticmethod
-    def _prefill_column(projection: ColumnParallelLinear, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _prefill_column(
+        projection: ColumnParallelLinear, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         if projection.sequence_parallel:
-            x = P.all_gather(x, group=projection.group, dim=0, mesh=projection.mesh_name)
+            x = P.all_gather(
+                x, group=projection.group, dim=0, mesh=projection.mesh_name
+            )
         bias = projection.bias if not projection.skip_bias_add else None
         output = F.linear(x, projection.weight, bias)
         if projection.gather_output and projection.tp_size > 1:
-            output = P.all_gather(output, group=projection.group, dim=-1, mesh=projection.mesh_name)
+            output = P.all_gather(
+                output, group=projection.group, dim=-1, mesh=projection.mesh_name
+            )
         return output, (projection.bias if projection.skip_bias_add else None)
 
     @staticmethod
-    def _prefill_row(projection: RowParallelLinear, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _prefill_row(
+        projection: RowParallelLinear, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         if not projection.input_is_parallel and projection.tp_size > 1:
             shard = x.shape[-1] // projection.tp_size
             x = x.narrow(-1, projection.tp_rank * shard, shard).contiguous()
@@ -456,9 +468,13 @@ class LightNavLanguageBlock(TransformerBlock):
         output = F.linear(x, projection.weight, bias)
         if projection.reduce_results and projection.tp_size > 1:
             output = (
-                P.reduce_scatter(output, group=projection.group, dim=0, mesh=projection.mesh_name)
+                P.reduce_scatter(
+                    output, group=projection.group, dim=0, mesh=projection.mesh_name
+                )
                 if projection.sequence_parallel
-                else P.all_reduce(output, group=projection.group, mesh=projection.mesh_name)
+                else P.all_reduce(
+                    output, group=projection.group, mesh=projection.mesh_name
+                )
             )
         return output, (projection.bias if projection.skip_bias_add else None)
 
@@ -554,10 +570,9 @@ class LightNavPagedTextModel(nn.Module):
                 and layer_index < len(deepstack_visual_embeds)
             ):
                 mask = visual_pos_masks.reshape(-1)
-                hidden_states[mask] = (
-                    hidden_states[mask]
-                    + deepstack_visual_embeds[layer_index].to(hidden_states)
-                )
+                hidden_states[mask] = hidden_states[mask] + deepstack_visual_embeds[
+                    layer_index
+                ].to(hidden_states)
         if return_pre_norm_hidden_state:
             return hidden_states
         return self.norm(hidden_states)
@@ -755,7 +770,9 @@ class LightNavModel(Qwen3VLForConditionalGeneration):
             block.mlp = LightNavVisionMLP(block.mlp)
         self.model.visual.merger = LightNavVisionMerger(self.model.visual.merger)
         for index, merger in enumerate(self.model.visual.deepstack_merger_list):
-            self.model.visual.deepstack_merger_list[index] = LightNavVisionMerger(merger)
+            self.model.visual.deepstack_merger_list[index] = LightNavVisionMerger(
+                merger
+            )
         old_text = self.model.language_model
         params_dtype = old_text.embed_tokens.weight.dtype
         self.model.language_model = LightNavPagedTextModel(
@@ -793,7 +810,9 @@ def _pool_video_embeddings(
     factors: torch.Tensor,
     merge_size: int,
 ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-    split_sizes = [int(row.prod().item()) // (merge_size * merge_size) for row in grid_thw]
+    split_sizes = [
+        int(row.prod().item()) // (merge_size * merge_size) for row in grid_thw
+    ]
     if sum(split_sizes) != merged.shape[0]:
         raise ValueError(
             "Qwen3-VL visual output and original video grid disagree: "

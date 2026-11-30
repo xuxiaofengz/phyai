@@ -8,7 +8,11 @@ from dataclasses import dataclass
 import torch
 
 from phyai.models.lightnav.modeling_lightnav import LightNavVisionOutput
-from phyai.models.lightnav.requests_lightnav import LightNavRequest, LightNavTask, LightNavVideoSegment
+from phyai.models.lightnav.requests_lightnav import (
+    LightNavRequest,
+    LightNavTask,
+    LightNavVideoSegment,
+)
 
 
 TubeletKey = tuple[int, int, int, int]
@@ -68,7 +72,9 @@ class LightNavTubeletPlan:
     hits: dict[TubeletKey, CachedTubelet]
     misses: tuple[TubeletKey, ...]
 
-    def assemble(self, output: LightNavVisionOutput | None, merge_size: int) -> LightNavVisionOutput:
+    def assemble(
+        self, output: LightNavVisionOutput | None, merge_size: int
+    ) -> LightNavVisionOutput:
         if self.misses:
             if output is None:
                 raise ValueError("Missing ViT output for uncached tubelets.")
@@ -78,7 +84,9 @@ class LightNavTubeletPlan:
             ):
                 raise ValueError("Miss embeddings do not match the tubelet grid.")
             video_parts = output.video_embeds.split(sizes, dim=0)
-            deep_parts = [layer.split(sizes, dim=0) for layer in output.deepstack_visual_embeds]
+            deep_parts = [
+                layer.split(sizes, dim=0) for layer in output.deepstack_visual_embeds
+            ]
             for i, key in enumerate(self.misses):
                 entry = CachedTubelet(
                     video_parts[i].detach(),
@@ -128,7 +136,11 @@ class LightNavEpisode:
         self.cache.clear()
 
     def observe(self, frame: torch.Tensor) -> None:
-        if not isinstance(frame, torch.Tensor) or frame.ndim != 3 or frame.shape[0] != 3:
+        if (
+            not isinstance(frame, torch.Tensor)
+            or frame.ndim != 3
+            or frame.shape[0] != 3
+        ):
             raise ValueError("LightNav episode frame must have shape (3, H, W).")
         if frame.dtype != torch.uint8 and not frame.is_floating_point():
             raise TypeError("LightNav episode frame must be uint8 or floating point.")
@@ -158,7 +170,8 @@ class LightNavEpisode:
             pooled_history = self.pool_enable and self.pool_spatial > 1 and len(ids) > 2
             selected = (
                 [("fast", ids[:-2]), ("current", ids[-2:])]
-                if pooled_history else [("current", ids)]
+                if pooled_history
+                else [("current", ids)]
             )
             segments = tuple(
                 LightNavVideoSegment(
@@ -196,7 +209,9 @@ def _tier_ages(tier, available: int) -> list[int]:
         starts = [reachable]
     else:
         span = reachable - lo
-        raw = sorted({lo + round(i * span / (tier.num_pairs - 1)) for i in range(tier.num_pairs)})
+        raw = sorted(
+            {lo + round(i * span / (tier.num_pairs - 1)) for i in range(tier.num_pairs)}
+        )
         starts = []
         for start in raw:
             if not starts or start - starts[-1] >= 2:
@@ -208,12 +223,16 @@ def _slowfast_segments(current: int, tiers: tuple) -> list[tuple[str, list[int]]
     available = current + 1
     dense = {
         current - age
-        for tier in tiers if tier.mode == "dense"
+        for tier in tiers
+        if tier.mode == "dense"
         for age in _tier_ages(tier, available)
     }
     anchored = {
-        i for tier in tiers if tier.mode == "anchor"
-        for i in range(min(current + 1, tier.num_frames)) if i not in dense
+        i
+        for tier in tiers
+        if tier.mode == "anchor"
+        for i in range(min(current + 1, tier.num_frames))
+        if i not in dense
     }
     segments = []
     for tier in tiers:

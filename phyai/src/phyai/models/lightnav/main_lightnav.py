@@ -33,7 +33,7 @@ class LightNavArgs(EntryArgs):
 
     checkpoint_dir: str | Path | None = None
     config: LightNavConfig | None = None
-    max_new_tokens: int = 3
+    max_new_tokens: int = 64
     max_cache_tokens: int = 8192
     weight_strict: bool = True
     inference_mode: str = "stateless"
@@ -121,7 +121,9 @@ class LightNavEntry(Entry):
         self.episode_task = args.episode_task
         if args.inference_mode == "episode":
             eval_config = json.loads(
-                (Path(args.checkpoint_dir) / "eval_config.json").read_text(encoding="utf-8")
+                (Path(args.checkpoint_dir) / "eval_config.json").read_text(
+                    encoding="utf-8"
+                )
             )
             task_config = eval_config.get("tasks", {}).get(args.episode_task, {})
             tiers = task_config.get("slowfast_tiers", [])
@@ -154,7 +156,9 @@ class LightNavEntry(Entry):
         if not isinstance(request, LightNavFrameRequest) or self.episode is None:
             raise TypeError("Episode LightNav expects a LightNavFrameRequest.")
         if request.task != self.episode_task:
-            raise ValueError("Frame request task must match the configured episode task.")
+            raise ValueError(
+                "Frame request task must match the configured episode task."
+            )
         if not request.instruction or not request.instruction.strip():
             raise ValueError("LightNav instruction must be non-empty.")
         if request.reset:

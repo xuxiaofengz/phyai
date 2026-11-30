@@ -25,7 +25,9 @@ from phyai.models.lightnav.modeling_lightnav import (
     LightNavVisionModel,
     LightNavVisionOutput,
 )
-from phyai.models.lightnav.prefill_backend_lightnav import LightNavFlashInferPrefillBackend
+from phyai.models.lightnav.prefill_backend_lightnav import (
+    LightNavFlashInferPrefillBackend,
+)
 from phyai.runtime.cuda_graph_manager import CudaGraph, CudaGraphError
 from phyai.runtime.model_runner import ModelRunner
 
@@ -76,7 +78,9 @@ class LightNavVisionRunner(ModelRunner):
         params_dtype=torch.bfloat16,
     ) -> None:
         self.model = model
-        self.device = torch.device(device) if device is not None else _model_device(model)
+        self.device = (
+            torch.device(device) if device is not None else _model_device(model)
+        )
         self.params_dtype = params_dtype
 
     def setup(self) -> None:
@@ -167,7 +171,9 @@ class LightNavFlashInferDecodeBackend:
 
     def init_forward_metadata(self, meta: PagedAttnMetadata) -> LightNavDecodePlan:
         if self._planned and self.use_cuda_graph:
-            raise CudaGraphError("Use refresh_metadata to update a captured decode plan.")
+            raise CudaGraphError(
+                "Use refresh_metadata to update a captured decode plan."
+            )
         self._plan_metadata(meta)
         self._planned = True
         if self.use_cuda_graph:
@@ -236,7 +242,7 @@ class LightNavLanguageRunner(ModelRunner):
         model: LightNavLanguageModel,
         *,
         tokenizer: Any,
-        max_new_tokens: int = 5,
+        max_new_tokens: int = 64,
         max_cache_tokens: int = 8192,
         device=None,
         use_cuda_graph: bool = False,
@@ -247,7 +253,9 @@ class LightNavLanguageRunner(ModelRunner):
         self.tokenizer = tokenizer
         self.max_new_tokens = int(max_new_tokens)
         self.max_cache_tokens = int(max_cache_tokens)
-        self.device = torch.device(device) if device is not None else _model_device(model)
+        self.device = (
+            torch.device(device) if device is not None else _model_device(model)
+        )
         self.cuda_graph_requested = bool(use_cuda_graph)
         self.use_cuda_graph = self.cuda_graph_requested and self.device.type == "cuda"
         if not isinstance(model.language_model, LightNavPagedTextModel):
@@ -310,11 +318,19 @@ class LightNavLanguageRunner(ModelRunner):
             device=self.device,
         )
         self._prefill_cu_q = torch.tensor([0, 0], dtype=torch.int32, device=self.device)
-        self._prefill_kv_indptr = torch.tensor([0, 0], dtype=torch.int32, device=self.device)
-        self._prefill_last_page_len = torch.ones(1, dtype=torch.int32, device=self.device)
+        self._prefill_kv_indptr = torch.tensor(
+            [0, 0], dtype=torch.int32, device=self.device
+        )
+        self._prefill_last_page_len = torch.ones(
+            1, dtype=torch.int32, device=self.device
+        )
         self._decode_cu_q = torch.tensor([0, 1], dtype=torch.int32, device=self.device)
-        self._decode_kv_indptr = torch.tensor([0, 0], dtype=torch.int32, device=self.device)
-        self._decode_last_page_len = torch.ones(1, dtype=torch.int32, device=self.device)
+        self._decode_kv_indptr = torch.tensor(
+            [0, 0], dtype=torch.int32, device=self.device
+        )
+        self._decode_last_page_len = torch.ones(
+            1, dtype=torch.int32, device=self.device
+        )
         self._prefill_plan: PagedAttnPlanHandle | None = None
         self._request_active = False
         self._prefix_length = 0
@@ -440,7 +456,9 @@ class LightNavLanguageRunner(ModelRunner):
         self._last_position_ids = position_ids[:, :, -1:].clone()
         return logits
 
-    def _prepare_decode(self) -> tuple[torch.Tensor, int, torch.Tensor, PagedAttnMetadata]:
+    def _prepare_decode(
+        self,
+    ) -> tuple[torch.Tensor, int, torch.Tensor, PagedAttnMetadata]:
         if not self._request_active or self._last_position_ids is None:
             raise RuntimeError("LightNav decode requires an active prefix request.")
         step = self.decode_cache.used
@@ -513,7 +531,9 @@ class LightNavLanguageRunner(ModelRunner):
             write_indices=graph_write_indices,
         )
 
-        def captured_decode(input_ids: torch.Tensor, position_ids: torch.Tensor) -> torch.Tensor:
+        def captured_decode(
+            input_ids: torch.Tensor, position_ids: torch.Tensor
+        ) -> torch.Tensor:
             return self.model.decode(
                 input_ids,
                 position_ids=position_ids,
@@ -560,8 +580,14 @@ class LightNavLanguageRunner(ModelRunner):
             if token.ndim == 0:
                 token = token.unsqueeze(0)
             generated.append(token)
-            if index + 1 < self.max_new_tokens:
-                logits = self.decode_step(token[:, None])
+            if index + 1 == self.max_new_tokens:
+                break
+            if (
+                self.tokenizer.eos_token_id is not None
+                and token.item() == self.tokenizer.eos_token_id
+            ):
+                break
+            logits = self.decode_step(token[:, None])
         token_ids = torch.stack(generated, dim=1)
         text = self.tokenizer.decode(token_ids[0].tolist(), skip_special_tokens=False)
         self.reset()

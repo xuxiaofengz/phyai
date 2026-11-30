@@ -116,17 +116,21 @@ def main() -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--checkpoint",default="/data/xuxiaofeng/go2/LightNav-0/checkpoints/LightNav-0")
+    parser.add_argument(
+        "--checkpoint", default="/data/xuxiaofeng/go2/LightNav-0/checkpoints/LightNav-0"
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--current-frame", type=int, default=7)
     parser.add_argument("--total-frames", type=int, default=8)
-    parser.add_argument("--max-new-tokens", type=int, default=5)
+    parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--n-warmup", type=int, default=5)
     parser.add_argument("--n-timed", type=int, default=50)
     args = parser.parse_args()
 
     if args.device.startswith("cuda") and not torch.cuda.is_available():
-        parser.error("CUDA is unavailable; use --device cpu only for non-performance debugging.")
+        parser.error(
+            "CUDA is unavailable; use --device cpu only for non-performance debugging."
+        )
 
     engine = Engine(
         EngineArgs(

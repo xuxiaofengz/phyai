@@ -120,7 +120,9 @@ class LightNavSlowFastTierConfig(PretrainedConfig):
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LightNavSlowFastTierConfig":
-        return cls(**{key: value for key, value in data.items() if key in cls.field_names()})
+        return cls(
+            **{key: value for key, value in data.items() if key in cls.field_names()}
+        )
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -146,9 +148,7 @@ class LightNavSlowFastTierConfig(PretrainedConfig):
                 "LightNav SlowFast tier requires 0 <= age_lo <= age_hi, "
                 f"got [{self.age_lo}, {self.age_hi}]."
             )
-        if self.mode == "burst" and (
-            self.pair_stride is None or self.pair_stride < 2
-        ):
+        if self.mode == "burst" and (self.pair_stride is None or self.pair_stride < 2):
             raise ValueError("Burst tiers require pair_stride >= 2.")
         if self.mode == "span" and (self.num_pairs is None or self.num_pairs <= 0):
             raise ValueError("Span tiers require a positive num_pairs.")

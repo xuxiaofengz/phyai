@@ -72,7 +72,9 @@ def _segment_offsets(segments, temporal_patch_size):
     start = 0
     for segment in segments:
         yield start, segment
-        start += (len(segment.frame_indices) + temporal_patch_size - 1) // temporal_patch_size
+        start += (
+            len(segment.frame_indices) + temporal_patch_size - 1
+        ) // temporal_patch_size
 
 
 @dataclass(frozen=True)
@@ -189,7 +191,9 @@ class LightNavPrepareStep(ProcessorStep):
             add_generation_prompt=True,
         )
         video_processor = self.processor.video_processor
-        window_reference = max((len(item.frame_indices) - 1 for item in metadata), default=0)
+        window_reference = max(
+            (len(item.frame_indices) - 1 for item in metadata), default=0
+        )
         if episode_plan is not None:
             video_processor._episode_tubelet_mask = tubelet_mask
             video_processor._episode_prepare_frames = self._prepare_frames
@@ -200,7 +204,9 @@ class LightNavPrepareStep(ProcessorStep):
                 videos=videos,
                 video_metadata=[
                     self._to_transformers_metadata(
-                        item, request.current_frame_index, request.window_timestamps,
+                        item,
+                        request.current_frame_index,
+                        request.window_timestamps,
                         window_reference,
                     )
                     for item in metadata
@@ -231,7 +237,8 @@ class LightNavPrepareStep(ProcessorStep):
             torch.tensor(
                 [[1, key[2], key[3]] for key in episode_plan.misses], dtype=torch.int64
             ).reshape(-1, 3)
-            if episode_plan is not None else None
+            if episode_plan is not None
+            else None
         )
         if original_grid.ndim != 2 or original_grid.shape[1] != 3:
             raise ValueError(
@@ -300,7 +307,9 @@ class LightNavPrepareStep(ProcessorStep):
         if request.task not in _LIGHTNAV_TASKS:
             raise ValueError(f"Unsupported LightNav task {request.task!r}.")
         if not request.video_segments:
-            raise ValueError("LightNav request must contain at least one video segment.")
+            raise ValueError(
+                "LightNav request must contain at least one video segment."
+            )
         if request.video_fps <= 0:
             raise ValueError("LightNav request video_fps must be positive.")
         if abs(float(request.video_fps) - self.video_fps) > 1e-6:
@@ -339,7 +348,9 @@ class LightNavPrepareStep(ProcessorStep):
                     f"LightNav segment {index} frame_indices must match frame count."
                 )
             indices = frame_indices.to(dtype=torch.int64, device="cpu")
-            if bool((indices < 0).any()) or bool((indices >= request.total_frames).any()):
+            if bool((indices < 0).any()) or bool(
+                (indices >= request.total_frames).any()
+            ):
                 raise ValueError(
                     f"LightNav segment {index} frame_indices must be in [0, total_frames)."
                 )
@@ -389,7 +400,9 @@ class LightNavPrepareStep(ProcessorStep):
     def _pool_mode(self, tier: str) -> str:
         mode = str(self.tier_pool_modes.get(tier, self.pool_mode))
         if mode not in _LIGHTNAV_POOL_MODES:
-            raise ValueError(f"Unsupported LightNav pool_mode {mode!r} for tier {tier!r}.")
+            raise ValueError(
+                f"Unsupported LightNav pool_mode {mode!r} for tier {tier!r}."
+            )
         return mode
 
     def _build_messages(
@@ -472,7 +485,9 @@ def compute_pooled_grid_per_video(
                 math.ceil(merged_w / factor) * merge_size,
             ]
         )
-    return torch.tensor(pooled, dtype=video_grid_thw.dtype, device=video_grid_thw.device)
+    return torch.tensor(
+        pooled, dtype=video_grid_thw.dtype, device=video_grid_thw.device
+    )
 
 
 def pool_video_tokens(
@@ -488,7 +503,9 @@ def pool_video_tokens(
         raise ValueError("pixel_values_videos must have shape (patches, patch_dim).")
     split_sizes = [int(torch.prod(row)) for row in video_grid_thw]
     if sum(split_sizes) != pixel_values_videos.shape[0]:
-        raise ValueError("pixel_values_videos and video_grid_thw have inconsistent sizes.")
+        raise ValueError(
+            "pixel_values_videos and video_grid_thw have inconsistent sizes."
+        )
 
     blocks: list[torch.Tensor] = []
     grids: list[list[int]] = []
@@ -644,9 +661,13 @@ class LightNavProcessor(BaseModelProcessor):
         tier_pool_modes: Mapping[str, str] | None = None,
     ) -> None:
         if len(video_size) != 2 or any(int(size) <= 0 for size in video_size):
-            raise ValueError(f"video_size must contain two positive values, got {video_size!r}.")
+            raise ValueError(
+                f"video_size must contain two positive values, got {video_size!r}."
+            )
         if video_fps <= 0 or temporal_patch_size <= 0 or spatial_merge_size <= 0:
-            raise ValueError("LightNav processor geometry and video_fps must be positive.")
+            raise ValueError(
+                "LightNav processor geometry and video_fps must be positive."
+            )
         if pool_spatial <= 0:
             raise ValueError("pool_spatial must be positive.")
         if pool_mode not in _LIGHTNAV_POOL_MODES:
@@ -673,8 +694,7 @@ class LightNavProcessor(BaseModelProcessor):
             or {"current": 1, "fast": 2, "mid": 2, "long": 4, "anchor": 4}
         )
         self.tier_pool_modes = dict(
-            tier_pool_modes
-            or {tier: pool_mode for tier in _LIGHTNAV_TIERS}
+            tier_pool_modes or {tier: pool_mode for tier in _LIGHTNAV_TIERS}
         )
         self._configure_video_processor()
         super().__init__()
@@ -682,9 +702,7 @@ class LightNavProcessor(BaseModelProcessor):
     def _configure_video_processor(self) -> None:
         video_processor = getattr(self.processor, "video_processor", None)
         if video_processor is None:
-            video_processor = build_qwen3vl_video_processor(
-                self.video_processor_config
-            )
+            video_processor = build_qwen3vl_video_processor(self.video_processor_config)
             self.processor.video_processor = video_processor
         video_processor.do_sample_frames = False
         video_processor.do_resize = False
@@ -696,7 +714,9 @@ class LightNavProcessor(BaseModelProcessor):
     def preprocess_episode(self, request: Any, cache: Any) -> LightNavProcessedInputs:
         if self.pool_stage != "post_vit":
             raise ValueError("Episode cache requires post_vit pooling.")
-        return self.preprocessor.steps[0]({"request": request, "episode_cache": cache})["processed"]
+        return self.preprocessor.steps[0]({"request": request, "episode_cache": cache})[
+            "processed"
+        ]
 
     def build_preprocessor(self) -> ProcessorPipeline:
         return ProcessorPipeline(
@@ -743,7 +763,9 @@ class LightNavProcessor(BaseModelProcessor):
     ) -> "LightNavProcessor":
         """Load the LightNav checkpoint processor and eval configuration."""
         root = Path(checkpoint)
-        eval_config = json.loads((root / "eval_config.json").read_text(encoding="utf-8"))
+        eval_config = json.loads(
+            (root / "eval_config.json").read_text(encoding="utf-8")
+        )
         common = dict(eval_config.get("common", {}))
         task_config = eval_config.get("tasks", {}).get(task, {})
         processor_config = json.loads(

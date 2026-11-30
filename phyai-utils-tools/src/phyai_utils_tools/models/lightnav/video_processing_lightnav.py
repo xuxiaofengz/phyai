@@ -176,7 +176,6 @@ class LightNavVideoProcessor(Qwen3VLVideoProcessor):
             tensor_type=return_tensors,
         )
 
-
     def _preprocess_episode(self, videos, mask, *, return_tensors=None, **kwargs):
         """Patchify miss clips while reporting the full per-segment video grid."""
         temporal = int(kwargs["temporal_patch_size"])
@@ -185,7 +184,9 @@ class LightNavVideoProcessor(Qwen3VLVideoProcessor):
         prepare = self._episode_prepare_frames
         height, width = self._episode_target_size
         if height % (patch * merge) or width % (patch * merge):
-            raise ValueError("LightNav episode frame size must be divisible by patch*merge.")
+            raise ValueError(
+                "LightNav episode frame size must be divisible by patch*merge."
+            )
         grid_h, grid_w = height // patch, width // patch
         clips = []
         grid = []
@@ -195,9 +196,13 @@ class LightNavVideoProcessor(Qwen3VLVideoProcessor):
             grid.append([len(hits), grid_h, grid_w])
             for index, hit in enumerate(hits):
                 if not hit:
-                    clips.append(prepare(video[index * temporal : (index + 1) * temporal]))
+                    clips.append(
+                        prepare(video[index * temporal : (index + 1) * temporal])
+                    )
         if clips:
-            output = self._preprocess_full(clips, return_tensors=return_tensors, **kwargs)
+            output = self._preprocess_full(
+                clips, return_tensors=return_tensors, **kwargs
+            )
             pixels = output["pixel_values_videos"]
         else:
             pixels = torch.empty(0, 3 * temporal * patch * patch, dtype=torch.float32)

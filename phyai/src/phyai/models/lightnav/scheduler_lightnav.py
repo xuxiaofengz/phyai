@@ -15,7 +15,10 @@ from phyai.models.lightnav.model_runner_lightnav import (
     LightNavVisionForwardBatch,
     LightNavVisionRunner,
 )
-from phyai.models.lightnav.traj_vocab_lightnav import LightNavDecodedAction, LightNavRVQDecoder
+from phyai.models.lightnav.traj_vocab_lightnav import (
+    LightNavDecodedAction,
+    LightNavRVQDecoder,
+)
 from phyai.runtime.schedule import Scheduler
 
 
@@ -34,13 +37,15 @@ class LightNavScheduler(Scheduler):
         model: LightNavModel,
         *,
         checkpoint_dir: str | Path,
-        max_new_tokens: int = 5,
+        max_new_tokens: int = 64,
         max_cache_tokens: int = 8192,
         device: torch.device | str | None = None,
         use_cuda_graph: bool = False,
     ) -> None:
         self.model = model.eval()
-        self.device = torch.device(device) if device is not None else _model_device(model)
+        self.device = (
+            torch.device(device) if device is not None else _model_device(model)
+        )
         checkpoint_dir = Path(checkpoint_dir)
         from transformers import AutoTokenizer
 
@@ -50,12 +55,7 @@ class LightNavScheduler(Scheduler):
             raise ValueError(
                 "This LightNav deployment expects exactly three RVQ action levels."
             )
-        if int(max_new_tokens) != 5:
-            raise ValueError(
-                "This LightNav deployment requires max_new_tokens=5 "
-                "for up to two optional pointing tokens and three RVQ action tokens."
-            )
-        self.max_new_tokens = 5
+        self.max_new_tokens = int(max_new_tokens)
         self.vision_runner = LightNavVisionRunner(
             model.vision_model,
             device=self.device,

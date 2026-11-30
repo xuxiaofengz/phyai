@@ -27,12 +27,14 @@ def main() -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--checkpoint", default='/data/xuxiaofeng/go2/LightNav-0/checkpoints/LightNav-0')
+    parser.add_argument(
+        "--checkpoint", default="/data/xuxiaofeng/go2/LightNav-0/checkpoints/LightNav-0"
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--task", choices=("vlnce", "trackvla"), default="vlnce")
     parser.add_argument("--n-frames", type=int, default=8)
     parser.add_argument("--n-warmup", type=int, default=8)
-    parser.add_argument("--max-new-tokens", type=int, default=5)
+    parser.add_argument("--max-new-tokens", type=int, default=64)
     parser.add_argument("--vit-cache-entries", type=int, default=256)
     args = parser.parse_args()
 
@@ -41,7 +43,9 @@ def main() -> None:
     if args.n_warmup < 0:
         parser.error("--n-warmup must be non-negative.")
     if args.device.startswith("cuda") and not torch.cuda.is_available():
-        parser.error("CUDA is unavailable; use --device cpu only for non-performance debugging.")
+        parser.error(
+            "CUDA is unavailable; use --device cpu only for non-performance debugging."
+        )
 
     engine = Engine(
         EngineArgs(
@@ -64,9 +68,7 @@ def main() -> None:
     )
     try:
         for frame_index in range(args.n_warmup):
-            frame = torch.full(
-                (3, 256, 448), frame_index % 256, dtype=torch.uint8
-            )
+            frame = torch.full((3, 256, 448), frame_index % 256, dtype=torch.uint8)
             engine.step(
                 LightNavFrameRequest(
                     frame=frame,
@@ -75,14 +77,12 @@ def main() -> None:
                     reset=frame_index == 0,
                 )
             )
-        if args.device.startswith('cuda') and args.n_warmup:
+        if args.device.startswith("cuda") and args.n_warmup:
             torch.cuda.synchronize()
 
         times_ms: list[float] = []
         for frame_index in range(args.n_frames):
-            frame = torch.full(
-                (3, 256, 448), frame_index % 256, dtype=torch.uint8
-            )
+            frame = torch.full((3, 256, 448), frame_index % 256, dtype=torch.uint8)
             request = LightNavFrameRequest(
                 frame=frame,
                 instruction="walk to the red chair",
