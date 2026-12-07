@@ -775,6 +775,7 @@ class LightNavModel(Qwen3VLForConditionalGeneration):
             )
         old_text = self.model.language_model
         params_dtype = old_text.embed_tokens.weight.dtype
+        del old_text.layers
         self.model.language_model = LightNavPagedTextModel(
             config.qwen3vl.text,
             embed_tokens=old_text.embed_tokens,
